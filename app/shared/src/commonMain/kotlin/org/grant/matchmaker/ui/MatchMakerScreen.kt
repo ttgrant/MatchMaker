@@ -676,13 +676,15 @@ fun MatchModeContent(
 
                 val courtsContent: @Composable () -> Unit = {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Courts Available: ")
+                                Text("Courts: ")
                                 OutlinedTextField(
                                     value = courtsInput,
                                     onValueChange = {
@@ -693,34 +695,57 @@ fun MatchModeContent(
                                             }
                                         }
                                     },
-                                    modifier = Modifier.width(100.dp)
+                                    singleLine = true,
+                                    modifier = Modifier.width(84.dp)
                                 )
                             }
 
-                            Button(onClick = {
-                                val generatedRound = MatchmakingEngine.generateNextRound(sessionState)
-                                slotState.clear()
-                                val newActiveSlots = mutableMapOf<String, String>()
-                                generatedRound.matches.forEach { match ->
-                                    slotState["${match.courtNumber}_t1_p1"] = match.team1.player1
-                                    newActiveSlots["${match.courtNumber}_t1_p1"] = match.team1.player1.id
-
-                                    match.team1.player2?.let { p2 ->
-                                        slotState["${match.courtNumber}_t1_p2"] = p2
-                                        newActiveSlots["${match.courtNumber}_t1_p2"] = p2.id
-                                    }
-
-                                    slotState["${match.courtNumber}_t2_p1"] = match.team2.player1
-                                    newActiveSlots["${match.courtNumber}_t2_p1"] = match.team2.player1.id
-
-                                    match.team2.player2?.let { p2 ->
-                                        slotState["${match.courtNumber}_t2_p2"] = p2
-                                        newActiveSlots["${match.courtNumber}_t2_p2"] = p2.id
-                                    }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val isMinMax = sessionState.matchmakingMode == MatchmakingMode.MIN_MAX
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (isMinMax) "Min/Max" else "Balanced",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isMinMax) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Switch(
+                                        checked = isMinMax,
+                                        onCheckedChange = { checked ->
+                                            val newMode = if (checked) MatchmakingMode.MIN_MAX else MatchmakingMode.BALANCED
+                                            onSessionStateChange(sessionState.copy(matchmakingMode = newMode))
+                                        }
+                                    )
                                 }
-                                onSessionStateChange(sessionState.copy(activeSlots = newActiveSlots))
-                            }) {
-                                Text("Distribute")
+
+                                Button(onClick = {
+                                    val generatedRound = MatchmakingEngine.generateNextRound(sessionState)
+                                    slotState.clear()
+                                    val newActiveSlots = mutableMapOf<String, String>()
+                                    generatedRound.matches.forEach { match ->
+                                        slotState["${match.courtNumber}_t1_p1"] = match.team1.player1
+                                        newActiveSlots["${match.courtNumber}_t1_p1"] = match.team1.player1.id
+
+                                        match.team1.player2?.let { p2 ->
+                                            slotState["${match.courtNumber}_t1_p2"] = p2
+                                            newActiveSlots["${match.courtNumber}_t1_p2"] = p2.id
+                                        }
+
+                                        slotState["${match.courtNumber}_t2_p1"] = match.team2.player1
+                                        newActiveSlots["${match.courtNumber}_t2_p1"] = match.team2.player1.id
+
+                                        match.team2.player2?.let { p2 ->
+                                            slotState["${match.courtNumber}_t2_p2"] = p2
+                                            newActiveSlots["${match.courtNumber}_t2_p2"] = p2.id
+                                        }
+                                    }
+                                    onSessionStateChange(sessionState.copy(activeSlots = newActiveSlots))
+                                }) {
+                                    Text("Distribute")
+                                }
                             }
                         }
 

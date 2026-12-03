@@ -25,6 +25,11 @@ data class Round(
     val sittingOut: List<Player>
 )
 
+enum class MatchmakingMode {
+    BALANCED,
+    MIN_MAX
+}
+
 data class SessionState(
     val players: List<Player> = emptyList(),
     val courts: Int = 1,
@@ -32,7 +37,8 @@ data class SessionState(
     val pausedPlayers: Set<String> = emptySet(),
     val playCountOffsets: Map<String, Int> = emptyMap(),
     val activeSlots: Map<String, String> = emptyMap(),
-    val isInMatchMode: Boolean = false
+    val isInMatchMode: Boolean = false,
+    val matchmakingMode: MatchmakingMode = MatchmakingMode.BALANCED
 ) {
     fun playCounts(): Map<Player, Int> {
         val counts = players.associateWith { 0 }.toMutableMap()
@@ -89,6 +95,26 @@ data class SessionState(
                 for (p1 in match.team1.players) {
                     for (p2 in match.team2.players) {
                         val pair = makePair(p1, p2)
+                        counts[pair] = (counts[pair] ?: 0) + 1
+                    }
+                }
+            }
+        }
+        return counts
+    }
+
+    /**
+     * Counts how many times each pair of players shared the same court (match),
+     * treating playing WITH (partner) and playing AGAINST (opponent) identically.
+     */
+    fun sharedCourtCountsById(): Map<Pair<String, String>, Int> {
+        val counts = mutableMapOf<Pair<String, String>, Int>()
+        for (round in history) {
+            for (match in round.matches) {
+                val matchPlayers = match.players
+                for (i in matchPlayers.indices) {
+                    for (j in i + 1 until matchPlayers.size) {
+                        val pair = makePair(matchPlayers[i], matchPlayers[j])
                         counts[pair] = (counts[pair] ?: 0) + 1
                     }
                 }

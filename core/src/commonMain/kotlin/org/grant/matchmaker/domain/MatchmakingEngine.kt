@@ -5,262 +5,215 @@ import kotlin.random.Random
 
 object MatchmakingEngine {
 
-    const val PLAY_COUNT_WEIGHT = 10_000_000L
-    const val CONSECUTIVE_SIT_OUT_WEIGHT = 500_000L
-    const val TOTAL_SIT_OUT_WEIGHT = 10_000L
-    const val PARTNER_WEIGHT = 200L
-    const val OPPONENT_WEIGHT = 200L
-    const val SKILL_WEIGHT = 15L
-    const val SKILL_TIEBREAKER_WEIGHT = 1L
-
     private fun makePair(p1: Player, p2: Player): Pair<String, String> {
         return if (p1.id < p2.id) Pair(p1.id, p2.id) else Pair(p2.id, p1.id)
     }
 
-    internal fun calculateScore(
+    /**
+     * Evaluates how well [config] groups players into [doublesCourts] (4 players each)
+     * and [singlesCourts] (2 players each) to equalize total court-sharing interactions
+     * (counting playing WITH and playing AGAINST equally).
+     */
+    internal fun calculateCourtGroupingScore(
         config: List<Player>,
-        numCourts: Int,
-        partnerCounts: Map<Pair<String, String>, Int>,
-        opponentCounts: Map<Pair<String, String>, Int>,
-        effectivePlayCounts: Map<Player, Int>,
-        consecutiveSitOuts: Map<String, Int>,
-        totalSitOuts: Map<String, Int>
+        doublesCourts: Int,
+        singlesCourts: Int,
+        sharedCounts: Map<Pair<String, String>, Int>
     ): Long {
         var score = 0L
-        var courtIdx = 1
         var pIdx = 0
 
-        // Doubles matches
-        while (config.size - pIdx >= 4 && courtIdx <= numCourts) {
-            val p1 = config[pIdx]
-            val p2 = config[pIdx + 1]
-            val p3 = config[pIdx + 2]
-            val p4 = config[pIdx + 3]
-
-            val pc1 = (effectivePlayCounts[p1] ?: 0).toLong()
-            val pc2 = (effectivePlayCounts[p2] ?: 0).toLong()
-            val pc3 = (effectivePlayCounts[p3] ?: 0).toLong()
-            val pc4 = (effectivePlayCounts[p4] ?: 0).toLong()
-
-            score += pc1 * pc1 * PLAY_COUNT_WEIGHT
-            score += pc2 * pc2 * PLAY_COUNT_WEIGHT
-            score += pc3 * pc3 * PLAY_COUNT_WEIGHT
-            score += pc4 * pc4 * PLAY_COUNT_WEIGHT
-
-            // Intra-court anti-stacking skill balance:
-            // Compare the chosen split (p1+p2 vs p3+p4) against the best possible split of these 4 players
-            val diff1 = abs((p1.skill + p2.skill) - (p3.skill + p4.skill)).toLong()
-            val diff2 = abs((p1.skill + p3.skill) - (p2.skill + p4.skill)).toLong()
-            val diff3 = abs((p1.skill + p4.skill) - (p2.skill + p3.skill)).toLong()
-            val minPossibleDiff = minOf(diff1, diff2, diff3)
-            val excessSkillDiff = diff1 - minPossibleDiff
-
-            score += excessSkillDiff * excessSkillDiff * SKILL_WEIGHT
-            score += diff1 * diff1 * SKILL_TIEBREAKER_WEIGHT
-
-            val t1Pair = makePair(p1, p2)
-            val t2Pair = makePair(p3, p4)
-
-            val part1 = (partnerCounts[t1Pair] ?: 0).toLong()
-            val part2 = (partnerCounts[t2Pair] ?: 0).toLong()
-
-            score += part1 * part1 * PARTNER_WEIGHT
-            score += part2 * part2 * PARTNER_WEIGHT
-
-            val opp1 = makePair(p1, p3)
-            val opp2 = makePair(p1, p4)
-            val opp3 = makePair(p2, p3)
-            val opp4 = makePair(p2, p4)
-
-            val oc1 = (opponentCounts[opp1] ?: 0).toLong()
-            val oc2 = (opponentCounts[opp2] ?: 0).toLong()
-            val oc3 = (opponentCounts[opp3] ?: 0).toLong()
-            val oc4 = (opponentCounts[opp4] ?: 0).toLong()
-
-            score += oc1 * oc1 * OPPONENT_WEIGHT
-            score += oc2 * oc2 * OPPONENT_WEIGHT
-            score += oc3 * oc3 * OPPONENT_WEIGHT
-            score += oc4 * oc4 * OPPONENT_WEIGHT
-
-            pIdx += 4
-            courtIdx++
-        }
-
-        // Singles matches
-        while (config.size - pIdx >= 2 && courtIdx <= numCourts) {
-            val p1 = config[pIdx]
-            val p2 = config[pIdx + 1]
-
-            val pc1 = (effectivePlayCounts[p1] ?: 0).toLong()
-            val pc2 = (effectivePlayCounts[p2] ?: 0).toLong()
-
-            score += pc1 * pc1 * PLAY_COUNT_WEIGHT
-            score += pc2 * pc2 * PLAY_COUNT_WEIGHT
-
-            val skillDiff = abs(p1.skill - p2.skill).toLong()
-            score += skillDiff * skillDiff * SKILL_TIEBREAKER_WEIGHT
-
-            val opp = makePair(p1, p2)
-            val oc = (opponentCounts[opp] ?: 0).toLong()
-
-            score += oc * oc * OPPONENT_WEIGHT
-
-            pIdx += 2
-            courtIdx++
-        }
-
-        // Bench penalty for players sitting out this round:
-        // Heavily penalize leaving players on the bench if they sat out in the previous round(s).
-        for (benchIdx in pIdx until config.size) {
-            val sittingPlayer = config[benchIdx]
-            val streak = (consecutiveSitOuts[sittingPlayer.id] ?: 0).toLong()
-            if (streak > 0L) {
-                score += streak * streak * CONSECUTIVE_SIT_OUT_WEIGHT
+        repeat(doublesCourts) {
+            for (i in 0 until 4) {
+                for (j in i + 1 until 4) {
+                    val count = (sharedCounts[makePair(config[pIdx + i], config[pIdx + j])] ?: 0).toLong()
+                    score += count * count
+                }
             }
-            val totalSat = (totalSitOuts[sittingPlayer.id] ?: 0).toLong()
-            score += totalSat * TOTAL_SIT_OUT_WEIGHT
+            pIdx += 4
+        }
+
+        repeat(singlesCourts) {
+            val count = (sharedCounts[makePair(config[pIdx], config[pIdx + 1])] ?: 0).toLong()
+            score += count * count
+            pIdx += 2
         }
 
         return score
     }
 
+    /**
+     * Stage 3: Given a court group of 2 (singles) or 4 (doubles) players, builds a [Match].
+     * For doubles, evaluates all 3 unique 2v2 team splits and selects the one that:
+     * 1. Minimizes |team1.totalSkill - team2.totalSkill|
+     * 2. Breaks equal-skill ties by minimizing repeat partnerships (partnerCount^2)
+     * 3. Breaks any remaining exact ties randomly
+     */
+    internal fun buildBalancedMatch(
+        group: List<Player>,
+        courtNumber: Int,
+        partnerCounts: Map<Pair<String, String>, Int>
+    ): Match {
+        if (group.size == 2) {
+            return Match(Team(group[0]), Team(group[1]), courtNumber)
+        }
+        require(group.size == 4) { "Court group must have 2 or 4 players, got ${group.size}" }
+
+        val (p1, p2, p3, p4) = group
+        val candidateSplits = listOf(
+            Pair(Team(p1, p2), Team(p3, p4)),
+            Pair(Team(p1, p3), Team(p2, p4)),
+            Pair(Team(p1, p4), Team(p2, p3))
+        ).shuffled()
+
+        val bestSplit = candidateSplits.minWith(
+            compareBy<Pair<Team, Team>> { (t1, t2) ->
+                abs(t1.totalSkill - t2.totalSkill)
+            }.thenBy { (t1, t2) ->
+                val c1 = (partnerCounts[makePair(t1.player1, t1.player2!!)] ?: 0).toLong()
+                val c2 = (partnerCounts[makePair(t2.player1, t2.player2!!)] ?: 0).toLong()
+                c1 * c1 + c2 * c2
+            }
+        )
+
+        return Match(bestSplit.first, bestSplit.second, courtNumber)
+    }
+
     fun generateNextRound(session: SessionState): Round {
         val activePlayers = session.players.filter { it.id !in session.pausedPlayers }
-        val permanentlySittingOut = session.players.filter { it.id in session.pausedPlayers }.toMutableList()
+        val pausedPlayersList = session.players.filter { it.id in session.pausedPlayers }
 
         if (activePlayers.isEmpty() || session.courts <= 0) {
             return Round(emptyList(), session.players)
         }
 
-        var playersPlaying = 0
-        var c = 1
-        while (activePlayers.size - playersPlaying >= 4 && c <= session.courts) {
-            playersPlaying += 4
-            c++
+        var remaining = activePlayers.size
+        var courtsLeft = session.courts
+        var doublesCourts = 0
+        var singlesCourts = 0
+        while (remaining >= 4 && courtsLeft > 0) {
+            doublesCourts++
+            remaining -= 4
+            courtsLeft--
         }
-        while (activePlayers.size - playersPlaying >= 2 && c <= session.courts) {
-            playersPlaying += 2
-            c++
+        while (remaining >= 2 && courtsLeft > 0) {
+            singlesCourts++
+            remaining -= 2
+            courtsLeft--
         }
 
+        val playersPlaying = doublesCourts * 4 + singlesCourts * 2
         if (playersPlaying == 0) {
             return Round(emptyList(), session.players)
         }
 
+        // =========================================================================
+        // STAGE 1: Hard Roster Selection (Equal Play Time & Anti-Consecutive Sit-Out)
+        // =========================================================================
         val effectivePlayCounts = session.effectivePlayCounts()
         val consecutiveSitOuts = session.consecutiveSitOutsById()
         val totalSitOuts = session.sitOutCountsById()
-        val partnerCounts = session.partnerCountsById()
-        val opponentCounts = session.opponentCountsById()
 
         val priorityComparator = compareBy<Player> { effectivePlayCounts[it] ?: 0 }
             .thenByDescending { consecutiveSitOuts[it.id] ?: 0 }
             .thenByDescending { totalSitOuts[it.id] ?: 0 }
 
-        // Seed initial configuration sorted by fairness priority
-        var bestConfig = activePlayers.sortedWith(priorityComparator).toMutableList()
-        var bestScore = calculateScore(
-            bestConfig,
-            session.courts,
-            partnerCounts,
-            opponentCounts,
-            effectivePlayCounts,
-            consecutiveSitOuts,
-            totalSitOuts
-        )
+        val prioritized = activePlayers.shuffled().sortedWith(priorityComparator)
+        val playingPlayers = prioritized.take(playersPlaying)
+        val sittingOut = pausedPlayersList + prioritized.drop(playersPlaying)
 
-        // Dynamically scale iterations based on the number of players to ensure we search enough of the problem space
-        val numRestarts = maxOf(100, activePlayers.size * 5)
-        val iterationsPerRestart = maxOf(5000, activePlayers.size * 200)
-
-        for (r in 0 until numRestarts) {
-            // Shuffle first so tied players are ordered randomly, then sort by priority for half the restarts
-            val currentConfig = if (r % 2 == 0) {
-                activePlayers.shuffled().sortedWith(priorityComparator).toMutableList()
-            } else {
-                activePlayers.shuffled().toMutableList()
+        // =========================================================================
+        // STAGE 2: Group Playing Players into Courts (BALANCED vs. MIN_MAX)
+        // =========================================================================
+        val groupedConfig: List<Player> = when (session.matchmakingMode) {
+            MatchmakingMode.MIN_MAX -> {
+                // Skill-tiered courts: highest-skill players on Court 1 down to lowest-skill on the last court
+                playingPlayers.shuffled().sortedByDescending { it.skill }
             }
+            MatchmakingMode.BALANCED -> {
+                val totalCourtsUsed = doublesCourts + singlesCourts
+                if (totalCourtsUsed <= 1) {
+                    playingPlayers
+                } else {
+                    val sharedCounts = session.sharedCourtCountsById()
+                    var bestConfig = playingPlayers.toMutableList()
+                    var bestScore = calculateCourtGroupingScore(bestConfig, doublesCourts, singlesCourts, sharedCounts)
 
-            var currentScore = calculateScore(
-                currentConfig,
-                session.courts,
-                partnerCounts,
-                opponentCounts,
-                effectivePlayCounts,
-                consecutiveSitOuts,
-                totalSitOuts
-            )
+                    val numRestarts = maxOf(60, playingPlayers.size * 4)
+                    val iterationsPerRestart = maxOf(1000, playingPlayers.size * 100)
 
-            if (currentScore < bestScore) {
-                bestScore = currentScore
-                bestConfig = currentConfig.toMutableList()
-            }
+                    // Precompute court index for each position so we only swap across different courts
+                    val courtOfIndex = IntArray(playersPlaying)
+                    var idx = 0
+                    var cIdx = 0
+                    repeat(doublesCourts) {
+                        repeat(4) { courtOfIndex[idx++] = cIdx }
+                        cIdx++
+                    }
+                    repeat(singlesCourts) {
+                        repeat(2) { courtOfIndex[idx++] = cIdx }
+                        cIdx++
+                    }
 
-            for (i in 0 until iterationsPerRestart) {
-                if (currentConfig.size < 2) break
+                    for (r in 0 until numRestarts) {
+                        val currentConfig = playingPlayers.shuffled().toMutableList()
+                        var currentScore = calculateCourtGroupingScore(currentConfig, doublesCourts, singlesCourts, sharedCounts)
 
-                // Pick idx1 from those who are playing, idx2 from anywhere
-                val idx1 = Random.nextInt(playersPlaying)
-                val idx2 = Random.nextInt(currentConfig.size)
-
-                if (idx1 != idx2) {
-                    // Swap
-                    val temp = currentConfig[idx1]
-                    currentConfig[idx1] = currentConfig[idx2]
-                    currentConfig[idx2] = temp
-
-                    val newScore = calculateScore(
-                        currentConfig,
-                        session.courts,
-                        partnerCounts,
-                        opponentCounts,
-                        effectivePlayCounts,
-                        consecutiveSitOuts,
-                        totalSitOuts
-                    )
-
-                    if (newScore <= currentScore) {
-                        // Keep the swap
-                        currentScore = newScore
-                        if (newScore < bestScore) {
-                            bestScore = newScore
+                        if (currentScore < bestScore) {
+                            bestScore = currentScore
                             bestConfig = currentConfig.toMutableList()
                         }
-                    } else {
-                        // Revert the swap
-                        val revertTemp = currentConfig[idx1]
-                        currentConfig[idx1] = currentConfig[idx2]
-                        currentConfig[idx2] = revertTemp
+
+                        if (bestScore == 0L) break
+
+                        for (i in 0 until iterationsPerRestart) {
+                            val idx1 = Random.nextInt(playersPlaying)
+                            val idx2 = Random.nextInt(playersPlaying)
+                            if (courtOfIndex[idx1] != courtOfIndex[idx2]) {
+                                val temp = currentConfig[idx1]
+                                currentConfig[idx1] = currentConfig[idx2]
+                                currentConfig[idx2] = temp
+
+                                val newScore = calculateCourtGroupingScore(currentConfig, doublesCourts, singlesCourts, sharedCounts)
+                                if (newScore <= currentScore) {
+                                    currentScore = newScore
+                                    if (newScore < bestScore) {
+                                        bestScore = newScore
+                                        bestConfig = currentConfig.toMutableList()
+                                    }
+                                    if (bestScore == 0L) break
+                                } else {
+                                    currentConfig[idx2] = currentConfig[idx1]
+                                    currentConfig[idx1] = temp
+                                }
+                            }
+                        }
                     }
+                    bestConfig
                 }
             }
         }
 
-        // Construct the actual matches from the best configuration
+        // =========================================================================
+        // STAGE 3: Assign Skill-Balanced Teams Within Each Court
+        // =========================================================================
+        val partnerCounts = session.partnerCountsById()
         val matches = mutableListOf<Match>()
-        var courtIdx = 1
+        var courtNum = 1
         var pIdx = 0
 
-        while (bestConfig.size - pIdx >= 4 && courtIdx <= session.courts) {
-            val t1 = Team(bestConfig[pIdx], bestConfig[pIdx + 1])
-            val t2 = Team(bestConfig[pIdx + 2], bestConfig[pIdx + 3])
-            matches.add(Match(t1, t2, courtIdx))
+        repeat(doublesCourts) {
+            val group = groupedConfig.subList(pIdx, pIdx + 4)
+            matches.add(buildBalancedMatch(group, courtNum, partnerCounts))
             pIdx += 4
-            courtIdx++
+            courtNum++
         }
 
-        while (bestConfig.size - pIdx >= 2 && courtIdx <= session.courts) {
-            val t1 = Team(bestConfig[pIdx])
-            val t2 = Team(bestConfig[pIdx + 1])
-            matches.add(Match(t1, t2, courtIdx))
+        repeat(singlesCourts) {
+            val group = groupedConfig.subList(pIdx, pIdx + 2)
+            matches.add(buildBalancedMatch(group, courtNum, partnerCounts))
             pIdx += 2
-            courtIdx++
-        }
-
-        val sittingOut = permanentlySittingOut
-        while (pIdx < bestConfig.size) {
-            sittingOut.add(bestConfig[pIdx])
-            pIdx++
+            courtNum++
         }
 
         return Round(matches, sittingOut)

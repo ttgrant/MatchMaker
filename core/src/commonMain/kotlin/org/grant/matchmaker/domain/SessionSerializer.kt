@@ -72,6 +72,7 @@ object SessionSerializer {
         lines.add("V1")
         lines.add("COURTS=${state.courts}")
         lines.add("MATCH_MODE=${state.isInMatchMode}")
+        lines.add("MODE=${state.matchmakingMode.name}")
         lines.add("PLAYERS=${state.players.joinToString(",") { encodePlayer(it) }}")
         lines.add("PAUSED=${state.pausedPlayers.joinToString(",") { escape(it) }}")
         lines.add(
@@ -102,6 +103,7 @@ object SessionSerializer {
 
             var courts = 1
             var isInMatchMode = false
+            var matchmakingMode = MatchmakingMode.BALANCED
             var players = emptyList<Player>()
             var pausedPlayers = emptySet<String>()
             var playCountOffsets = emptyMap<String, Int>()
@@ -117,6 +119,7 @@ object SessionSerializer {
                 when (key) {
                     "COURTS" -> courts = value.toIntOrNull() ?: 1
                     "MATCH_MODE" -> isInMatchMode = value.toBooleanStrictOrNull() ?: false
+                    "MODE" -> matchmakingMode = MatchmakingMode.entries.firstOrNull { it.name == value } ?: MatchmakingMode.BALANCED
                     "PLAYERS" -> {
                         players = if (value.isEmpty()) emptyList()
                         else value.split(',').map { decodePlayer(it) }
@@ -173,7 +176,8 @@ object SessionSerializer {
                 pausedPlayers = pausedPlayers,
                 playCountOffsets = playCountOffsets,
                 activeSlots = activeSlots,
-                isInMatchMode = isInMatchMode
+                isInMatchMode = isInMatchMode,
+                matchmakingMode = matchmakingMode
             )
         } catch (_: Exception) {
             null

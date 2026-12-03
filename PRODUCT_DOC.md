@@ -136,32 +136,29 @@ classDiagram
 
 ## 4. Matchmaking Engine & Optimization Algorithm
 
-The scheduling engine in `core/src/commonMain/kotlin/org/grant/matchmaker/domain/MatchmakingEngine.kt` uses a **Multi-Start Stochastic Hill-Climbing** algorithm to generate optimal court assignments for each round.
+The scheduling engine in `core/src/commonMain/kotlin/org/grant/matchmaker/domain/MatchmakingEngine.kt` executes a deterministic **three-stage pipeline** to guarantee sit-out fairness first, then group courts according to the active `MatchmakingMode` (`BALANCED` or `MIN_MAX`), and finally balance teams within each doubles court.
 
-### Court Allocation Policy
+### Stage 1 — Hard Roster Selection (Shared by Both Modes)
 Given $N$ active (unpaused) players and $C$ available courts:
-1. **Doubles Priority**: Courts are first filled with 4-player doubles matches while $\text{remainingPlayers} \ge 4$ and $\text{court} \le C$.
-2. **Singles Fallback**: Remaining open courts are filled with 2-player singles matches while $\text{remainingPlayers} \ge 2$ and $\text{court} \le C$.
-3. **Sit-Outs**: Any remaining active players, along with all `pausedPlayers`, are placed in the round's `sittingOut` list.
+1. **Court Capacity**: Courts are allocated as doubles (4 players each) first, then singles (2 players each), yielding $P_{\text{playing}}$ total court spots.
+2. **Strict Fairness Ordering**: Active players are shuffled (for unbiased tie-breaking) and sorted by:
+   * `effectivePlayCount` ascending (`actual + lateArrivalOffset`)
+   * `consecutiveSitOuts` descending (`consecutiveSitOutsById()`)
+   * `totalSitOuts` descending (`sitOutCountsById()`)
+3. **Hard Partition**: The first $P_{\text{playing}}$ players are guaranteed to play; the remaining active players (plus all `pausedPlayers`) sit out. Because bench selection is decoupled from skill and variety, players who just sat out are never forced to sit out a second round in a row (whenever $N_{\text{active}} \le 2 \times P_{\text{playing}}$).
 
-### Cost / Penalty Objective Function
-Each candidate permutation of active players is evaluated by `calculateScore`. Lower scores represent better, fairer schedules. The total penalty $S$ is structured into a strict **three-tier priority hierarchy**:
+### Stage 2 — Court Grouping (Mode-Dependent)
+* **`MatchmakingMode.BALANCED` (Default)**:
+  * Groups the selected playing players into courts using multi-start hill climbing over **combined court-sharing counts** (`sharedCourtCountsById()`, counting playing *with* and *against* someone identically):
+    $$S_{\text{grouping}} = \sum_{\text{court } m} \sum_{\{p_i, p_j\} \subset m} c_{\text{shared}}(p_i, p_j)^2$$
+* **`MatchmakingMode.MIN_MAX` (Skill-Tiered Courts)**:
+  * Shuffles playing players (so equal-skill players rotate randomly), sorts by `player.skill` descending, and slices sequentially into courts — putting the highest-skill playing players together on Court 1 down to the lowest-skill playing players on the last court.
 
-$$S = S_{\text{play\_time}} + S_{\text{variety}} + S_{\text{skill}}$$
-
-1. **Tier 1 — Equal Court Time & Anti-Consecutive Sit-Out Protection (`PLAY_COUNT_WEIGHT = 10,000,000`, `CONSECUTIVE_SIT_OUT_WEIGHT = 500,000`, `TOTAL_SIT_OUT_WEIGHT = 10,000`)**:
-   $$S_{\text{play\_time}} = \sum_{p \in P_{\text{playing}}} W_{\text{play}} \cdot c_{\text{eff}}(p)^2 + \sum_{b \in P_{\text{bench}}} \left( W_{\text{streak}} \cdot s_{\text{streak}}(b)^2 + W_{\text{sat}} \cdot c_{\text{sat}}(b) \right)$$
-   * $c_{\text{eff}}(p) = c_{\text{play}}(p) + \text{offset}(p)$ ensures players with fewer games always take priority.
-   * $s_{\text{streak}}(b)$ is the number of consecutive immediately preceding rounds player $b$ sat out (`consecutiveSitOutsById()`). Any player who sat out last round incurs a `500,000` penalty if left on the bench again, preventing back-to-back sit-outs whenever $N_{\text{active}} \le 2 \times \text{courtCapacity}$.
-
-2. **Tier 2 — Partner & Opponent Variety (`PARTNER_WEIGHT = 200`, `OPPONENT_WEIGHT = 200`)**:
-   $$S_{\text{variety}} = \sum_{(p_i, p_j) \in E_{\text{partner}}} 200 \cdot c_{\text{partner}}(p_i, p_j)^2 + \sum_{(p_i, p_j) \in E_{\text{opponent}}} 200 \cdot c_{\text{opponent}}(p_i, p_j)^2$$
-   * Tracked in separate buckets with equal weight (`200L` each), ensuring that rotating through all teammates and opponents is the primary driver of court groupings.
-
-3. **Tier 3 — Intra-Court Anti-Stacking Skill Balance (`SKILL_WEIGHT = 15`, `SKILL_TIEBREAKER_WEIGHT = 1`)**:
-   $$S_{\text{skill}} = \sum_{m \in M} \left( 15 \cdot (\Delta_{\text{actual}}(m) - \Delta_{\min}(m))^2 + 1 \cdot \Delta_{\text{actual}}(m)^2 \right)$$
-   * $\Delta_{\text{actual}}(m) = |\text{skill}(\text{team}_1) - \text{skill}(\text{team}_2)|$ is the team skill gap for the chosen split on court $m$, and $\Delta_{\min}(m)$ is the minimum possible team skill gap across all 3 ways to split those 4 players on court $m$.
-   * By penalizing **excess avoidable imbalance** ($\Delta_{\text{actual}} - \Delta_{\min}$), any 4 players can be scheduled onto a court together so everyone plays with and against everyone, while guaranteeing that the 4 players on each court are split into balanced teams (e.g., `★5 + ★1` vs `★5 + ★1` instead of `★5 + ★5` vs `★1 + ★1`).
+### Stage 3 — Intra-Court Skill Team Balancing (Shared by Both Modes)
+For every doubles court group `[p1, p2, p3, p4]`, `buildBalancedMatch` evaluates all 3 unique 2v2 team splits and chooses the split minimizing:
+1. $|\text{skill}(\text{team}_1) - \text{skill}(\text{team}_2)|$ (closest possible team skill balance).
+2. $c_{\text{partner}}(\text{team}_1)^2 + c_{\text{partner}}(\text{team}_2)^2$ (breaks equal-skill ties by minimizing repeat partnerships).
+3. Random selection among any remaining exact ties.
 
 ---
 
@@ -191,7 +188,7 @@ stateDiagram-v2
 
 ### 5.2 Matchmaking & Live Court Management (`MatchModeContent`)
 * **Inline Mid-Session Player Addition**: Add late-arriving players (with name and `1–5` skill rating) directly from the **Players** panel during an active session without losing court slot assignments.
-* **One-Click Auto-Distribution**: Clicking **Distribute** runs `MatchmakingEngine.generateNextRound` and populates court slots while persisting `activeSlots`.
+* **One-Click Auto-Distribution & Mode Switch**: Toggle between **Balanced** (default variety-focused grouping) and **Min/Max** (skill-tiered courts) directly next to the **Distribute** button. Clicking **Distribute** runs `MatchmakingEngine.generateNextRound` using the active mode and persists both the mode and `activeSlots`.
 * **Skill Badges & Team Skill Sums**: Every `PlayerCard` displays a `★Skill` badge, and each `CourtSlots` card displays `Team Skill: ★X vs ★Y` in real time as players are distributed or dragged between slots.
 * **Interactive Manual Adjustments (Adaptive by Viewport)**:
   * **Compact View (`maxWidth < 800.dp`)**: Long-pressing any occupied court spot (or tapping/long-pressing an empty spot) opens `SlotPlayerPickerBottomSheet`, displaying all players sorted by availability (`Available`, `On Court X (Swap)`, `Paused`) along with a **Clear Spot** button.
